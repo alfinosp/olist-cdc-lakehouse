@@ -25,9 +25,12 @@ dev = [
     "pre-commit>=3.7",
     "dbt-core>=1.10,<2",
     "dbt-duckdb>=1.10,<2",
+    "numpy>=2",  # DuckDB needs it for Python UDFs (pseudonymize in dbt/olist/plugins)
     "duckdb>=1.3,<2",
     "kaggle>=1.6",
     "six",  # kaggle 2.x imports six without declaring it (breaks on Python 3.12+)
+    "bandit[toml]>=1.8",
+    "pip-audit>=2.7",
 ]
 
 [tool.setuptools.packages.find]
@@ -40,6 +43,11 @@ extend-exclude = ["dbt/olist/dbt_packages", "dbt/olist/target", "data"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
+[tool.bandit]
+# Tests use assert by design; everything else is scanned. Each accepted finding is
+# marked inline with `# nosec <id>` and a reason, so a new one fails CI.
+exclude_dirs = ["tests", ".venv", "dbt/olist/dbt_packages", "data"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
-pythonpath = ["src", "airflow/plugins", "scripts"]
+pythonpath = ["src", "airflow/plugins", "scripts", "dbt/olist/plugins"]

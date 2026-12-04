@@ -15,7 +15,7 @@ export DBT_PROFILES_DIR ?= $(CURDIR)/dbt/olist
 COMPOSE_CDC := docker compose -f docker-compose.yml -f docker-compose.cdc.yml
 
 .PHONY: help venv up down reset download seed simulate ingest dbt-deps dbt-debug dbt-build dbt-docs \
-        test lint ci-local airflow-up airflow-down sim-up sim-down \
+        test lint security retention ci-local airflow-up airflow-down sim-up sim-down \
         cdc-up cdc-register cdc-status cdc-logs cdc-down cdc-reset
 
 help:  ## List targets
@@ -68,7 +68,14 @@ test:  ## Python unit tests
 lint:  ## Ruff lint
 	$(VENV)/bin/ruff check .
 
-ci-local:  ## Run what CI runs, on fixture data (does not touch data/lake)
+security:  ## Bandit static analysis and pip-audit dependency scan (gitleaks runs in pre-commit and CI)
+	$(VENV)/bin/bandit -q -c pyproject.toml -r src airflow scripts streaming
+	$(VENV)/bin/pip-audit --skip-editable
+
+retention:  ## Erase hard-deleted keys from Bronze and vacuum; ARGS="--dry-run" to preview
+	$(PY) -m olist.retention $(ARGS)
+
+ci-local:  ## Run what CI runs, on fixture data (does not touch data/lake); needs DBT_ENV_SECRET_PII_HASH_KEY in .env
 	$(VENV)/bin/ruff check .
 	$(PY) -m pytest
 	mkdir -p data/ci
@@ -76,6 +83,8 @@ ci-local:  ## Run what CI runs, on fixture data (does not touch data/lake)
 	for via in batch cdc; do \
 		lake=$(CURDIR)/data/ci/lake$$([ $$via = cdc ] && echo -cdc); \
 		$(PY) scripts/make_fixture_bronze.py --via $$via && \
+		(cd dbt/olist && LAKE_ROOT=$$lake WAREHOUSE_PATH=$(CURDIR)/data/ci/$$via.duckdb $(DBT) build --target ci) && \
+		$(PY) -m olist.retention --lake-root $$lake --grace-days 0 --no-vacuum && \
 		(cd dbt/olist && LAKE_ROOT=$$lake WAREHOUSE_PATH=$(CURDIR)/data/ci/$$via.duckdb $(DBT) build --target ci) \
 		|| exit 1; \
 	done

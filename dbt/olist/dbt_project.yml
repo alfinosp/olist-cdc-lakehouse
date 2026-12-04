@@ -20,6 +20,7 @@ models:
       +materialized: incremental
       +incremental_strategy: delete+insert
       +unique_key: _pk
+      +post-hook: "{{ purge_erased() }}"  # right to erasure, ADR 0005
     quarantine:
       +schema: quarantine
       +materialized: view

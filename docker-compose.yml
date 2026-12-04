@@ -58,6 +58,7 @@ services:
       WAREHOUSE_PATH: /opt/project/data/warehouse/olist.duckdb
       DBT_PROFILES_DIR: /opt/project/dbt/olist
       DBT_TARGET_DIR: /opt/project/dbt/olist/target
+      DBT_ENV_SECRET_PII_HASH_KEY: ${DBT_ENV_SECRET_PII_HASH_KEY:-}
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
       INGESTION_MODE: ${INGESTION_MODE:-batch}  # batch | cdc: which DAG is scheduled
     volumes:

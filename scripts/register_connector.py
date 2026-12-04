@@ -31,11 +31,13 @@ log = logging.getLogger("register_connector")
 
 CONNECTOR = "olist-postgres"
 CONFIG_FILE = PROJECT_ROOT / "infra" / "debezium" / "olist-postgres-connector.json"
+# Local-only defaults, identical to .env.example; real credentials come from the environment.
+LOCAL_DEFAULTS = {"PG_USER": "olist", "PG_PASSWORD": "olist", "PG_DB": "olist"}  # nosec B105
 
 
 def connector_config(env: dict[str, str], path: Path = CONFIG_FILE) -> dict:
     """Connector config with ${PG_*} filled from the environment (defaults match .env.example)."""
-    values = {"PG_USER": "olist", "PG_PASSWORD": "olist", "PG_DB": "olist"} | {
+    values = LOCAL_DEFAULTS | {
         k: v for k, v in env.items() if k in ("PG_USER", "PG_PASSWORD", "PG_DB")
     }
     return json.loads(Template(path.read_text()).substitute(values))
