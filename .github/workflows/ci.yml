@@ -50,6 +50,8 @@ jobs:
       LAKE_ROOT: ${{ github.workspace }}/data/ci/lake
       WAREHOUSE_PATH: ${{ github.workspace }}/data/ci/ci.duckdb
       DBT_PROFILES_DIR: ${{ github.workspace }}/dbt/olist
+      # Throwaway key for fixture data; a real key belongs in a secret store.
+      DBT_ENV_SECRET_PII_HASH_KEY: ci-only-00000000000000000000
     steps:
       - uses: actions/checkout@v4
 
@@ -76,6 +78,13 @@ jobs:
           dbt deps
           dbt build --target ci
 
+      # Fixture rows with a delete are erased from Bronze, then the next dbt run must
+      # purge them from Silver and the snapshot (assert_erased_keys_purged).
+      - name: Right to erasure (batch path)
+        run: |
+          python -m olist.retention --lake-root "$LAKE_ROOT" --grace-days 0 --no-vacuum
+          cd dbt/olist && dbt build --target ci
+
       # Same rows, encoded as Debezium events and decoded by the streaming job's code.
       # The dbt project must pass unchanged.
       - name: Build fixture Bronze (CDC path)
@@ -86,7 +95,10 @@ jobs:
         env:
           LAKE_ROOT: ${{ github.workspace }}/data/ci/lake-cdc
           WAREHOUSE_PATH: ${{ github.workspace }}/data/ci/ci-cdc.duckdb
-        run: dbt build --target ci
+        run: |
+          dbt build --target ci
+          python -m olist.retention --lake-root "$LAKE_ROOT" --grace-days 0 --no-vacuum
+          dbt build --target ci
 
       - name: dbt docs
         working-directory: dbt/olist

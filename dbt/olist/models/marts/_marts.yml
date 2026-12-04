@@ -5,26 +5,44 @@ version: 2
 
 models:
   - name: dim_date
+    data_tests: [no_direct_pii]
     columns:
       - name: date_key
         data_tests: [unique, not_null]
 
   - name: dim_customer
+    data_tests: [no_direct_pii]
     columns:
       - name: customer_id
         data_tests: [unique, not_null]
+        config: {meta: {pii: pseudonymous}}
+      - name: customer_key
+        description: >
+          HMAC-SHA256 of customer_unique_id (plugins/olist_pii.py). Counts and joins
+          per person work; the original id cannot be recovered without the key.
+        data_tests:
+          - not_null:
+              config:
+                where: customer_id is not null
+      - name: customer_zip_code_prefix
+        config: {meta: {pii: quasi}}
+      - name: customer_city
+        config: {meta: {pii: quasi}}
 
   - name: dim_seller
+    data_tests: [no_direct_pii]
     columns:
       - name: seller_id
         data_tests: [unique, not_null]
 
   - name: dim_product
+    data_tests: [no_direct_pii]
     columns:
       - name: product_id
         data_tests: [unique, not_null]
 
   - name: fct_orders
+    data_tests: [no_direct_pii]
     columns:
       - name: order_id
         data_tests: [unique, not_null]
@@ -57,6 +75,7 @@ models:
 
   - name: fct_order_items
     data_tests:
+      - no_direct_pii
       - dbt_utils.unique_combination_of_columns:
           arguments:
             combination_of_columns: [order_id, order_item_id]
@@ -84,6 +103,7 @@ models:
 
   - name: fct_payments
     data_tests:
+      - no_direct_pii
       - dbt_utils.unique_combination_of_columns:
           arguments:
             combination_of_columns: [order_id, payment_sequential]

@@ -2,11 +2,29 @@ version: 2
 
 # Silver keeps one row per primary key, including rows that fail validation
 # (flagged in _dq_errors) and soft-deleted rows (flagged in _is_deleted).
+# Hard-deleted keys are removed for good by olist.retention plus the purge_erased
+# post-hook (ADR 0005).
+#
+# Personal data is tagged with meta.pii, one of:
+#   direct        identifies a person on its own        -> never in Gold as is
+#   free_text     anything the person typed             -> never in Gold
+#   quasi         identifies a person only when combined -> allowed in Gold, coarse
+#   pseudonymous  opaque per-order key                   -> allowed in Gold
+# tests/assert_no_direct_pii_in_gold.sql enforces the first two.
 models:
   - name: slv_customers
     columns:
       - name: _pk
         data_tests: [unique, not_null]
+      - name: customer_id
+        config: {meta: {pii: pseudonymous}}
+      - name: customer_unique_id
+        description: Same person across orders. Gold carries only pseudonymize(customer_unique_id).
+        config: {meta: {pii: direct}}
+      - name: customer_zip_code_prefix
+        config: {meta: {pii: quasi}}
+      - name: customer_city
+        config: {meta: {pii: quasi}}
   - name: slv_sellers
     columns:
       - name: _pk
@@ -35,3 +53,7 @@ models:
     columns:
       - name: _pk
         data_tests: [unique, not_null]
+      - name: review_comment_title
+        config: {meta: {pii: free_text}}
+      - name: review_comment_message
+        config: {meta: {pii: free_text}}

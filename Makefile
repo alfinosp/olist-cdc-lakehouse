@@ -75,7 +75,7 @@ security:  ## Bandit static analysis and pip-audit dependency scan (gitleaks run
 retention:  ## Erase hard-deleted keys from Bronze and vacuum; ARGS="--dry-run" to preview
 	$(PY) -m olist.retention $(ARGS)
 
-ci-local:  ## Run what CI runs, on fixture data (does not touch data/lake)
+ci-local:  ## Run what CI runs, on fixture data (does not touch data/lake); needs DBT_ENV_SECRET_PII_HASH_KEY in .env
 	$(VENV)/bin/ruff check .
 	$(PY) -m pytest
 	mkdir -p data/ci
@@ -83,6 +83,8 @@ ci-local:  ## Run what CI runs, on fixture data (does not touch data/lake)
 	for via in batch cdc; do \
 		lake=$(CURDIR)/data/ci/lake$$([ $$via = cdc ] && echo -cdc); \
 		$(PY) scripts/make_fixture_bronze.py --via $$via && \
+		(cd dbt/olist && LAKE_ROOT=$$lake WAREHOUSE_PATH=$(CURDIR)/data/ci/$$via.duckdb $(DBT) build --target ci) && \
+		$(PY) -m olist.retention --lake-root $$lake --grace-days 0 --no-vacuum && \
 		(cd dbt/olist && LAKE_ROOT=$$lake WAREHOUSE_PATH=$(CURDIR)/data/ci/$$via.duckdb $(DBT) build --target ci) \
 		|| exit 1; \
 	done

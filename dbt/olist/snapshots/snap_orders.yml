@@ -8,3 +8,5 @@ snapshots:
       strategy: timestamp
       updated_at: source_updated_at
       hard_deletes: invalidate
+      # Erased orders lose their whole history, not just the current row (ADR 0005).
+      post_hook: "{{ purge_erased('orders', key_column='order_id', version_column='dbt_valid_from') }}"
