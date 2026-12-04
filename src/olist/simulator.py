@@ -196,7 +196,8 @@ def main() -> int:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    rng = random.Random(args.seed)
+    # Synthetic traffic, seeded on purpose for reproducible runs; not used for anything secret.
+    rng = random.Random(args.seed)  # nosec B311
     pause = 60.0 / args.events_per_minute
     count = 0
     with psycopg.connect(pg_conninfo()) as conn:

@@ -9,6 +9,11 @@ repos:
         args: ["--maxkb=1024"]
       - id: detect-private-key
 
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.4  # keep in sync with ruff in pyproject.toml
     hooks:
