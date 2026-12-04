@@ -22,7 +22,7 @@ Silver columns carry `meta.pii`: `direct` (`customer_unique_id`), `free_text` (r
 
 `dim_customer.customer_key = pseudonymize(customer_unique_id)`, where `pseudonymize` is HMAC-SHA256 registered as a DuckDB function by a dbt-duckdb plugin (`dbt/olist/plugins/olist_pii.py`).
 
-- **Keyed, not a plain hash.** `sha256(id)` of a known id format can be reversed by hashing every candidate. Without the key, an HMAC cannot.
+- **Keyed, not a plain hash.** Anyone holding a real `customer_unique_id`, from a support ticket or an export for example, can compute `sha256(id)` and find that person in Gold. For guessable values (emails, phone numbers) they can hash every candidate. Without the key, an HMAC allows neither.
 - **The key never reaches compiled SQL.** Writing `sha256('{{ env_var("KEY") }}' || id)` in a model would put the key in `target/compiled`, `manifest.json` and the dbt docs artifact that CI uploads. Instead the profile passes `DBT_ENV_SECRET_PII_HASH_KEY` to the plugin. dbt scrubs `DBT_ENV_SECRET_*` values from its logs, and the run fails if the key is missing or shorter than 16 characters.
 - Cost: DuckDB needs numpy for Python UDFs, so numpy became a dependency.
 

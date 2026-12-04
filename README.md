@@ -10,7 +10,8 @@
 - **Capture:** every insert, update and delete in a live Postgres database is streamed by Debezium, Kafka and Spark Structured Streaming into an append-only Delta Bronze layer. A watermark batch path writes the same Bronze contract.
 - **Model:** dbt turns Bronze into Silver (latest version per key) and a Gold star schema with SCD2 order history. The dbt project is identical for either ingestion path.
 - **Check:** dbt tests quarantine bad rows, warn on anomalies and stop the run when a table goes bad.
-- **Operate:** Airflow runs it every 15 minutes, checks the streaming path, and posts failures and warnings to Slack.
+- **Operate:** Airflow runs it every 15 minutes, checks the streaming path, and posts failures and warnings to Slack. A [runbook](docs/runbook.md) says what to do for every alert.
+- **Protect:** Gold carries no direct personal data, a deleted row is erased from every layer including the append-only ones, and CI scans for secrets, insecure code and vulnerable dependencies.
 
 **Outcome** (measured, see [Measured on a laptop](#measured-on-a-laptop))
 
@@ -22,6 +23,7 @@
 | Bad source data either breaks the dashboard or slips into it unnoticed | Bad rows are held back and reported; the run fails and alerts when more than 1% of a table is bad |
 | A broken pipeline is noticed when someone complains about stale numbers | Slack says what broke and why within one run |
 | A crash or restart risks double-counted orders | Restarted under load: 0 duplicates |
+| A deleted customer row lives on in raw copies and backups | Erased from Bronze, Silver and history within about 15 days, and a test fails if any copy is left |
 
 How each of these is done: [Engineering problems solved](#engineering-problems-solved).
 
@@ -74,7 +76,8 @@ flowchart LR
 | Gold | dbt + DuckDB | `fct_orders`, `fct_order_items`, `fct_payments`, `dim_*`, `snap_orders` (SCD2) |
 | Data quality | dbt tests | Generic, custom generic and singular tests; quarantine; audit log |
 | Orchestration | Airflow 3 (LocalExecutor) | 15-minute schedule, CDC health check, Slack alerts |
-| CI | GitHub Actions | Ruff, pytest, `dbt build` on fixture Bronze built through both paths |
+| Privacy | dbt-duckdb plugin, Delta delete + VACUUM | `meta.pii` column tags, HMAC pseudonymization in Gold, daily erasure of hard-deleted keys ([ADR 0005](docs/adr/0005-pii-and-right-to-erasure.md)) |
+| CI | GitHub Actions | Ruff, pytest, `dbt build` on fixture Bronze built through both paths, erasure end to end; gitleaks, bandit, pip-audit |
 
 ## How CDC reaches Bronze
 
@@ -95,6 +98,8 @@ Delivery is at-least-once: a crash between the Bronze write and the offset commi
 | A stream can die silently | `cdc_health` checks the connector state, the last Spark checkpoint commit and newly quarantined events; the alert names the cause |
 | Bad source rows must not reach dashboards, but must not stop the pipeline either | Rows are flagged in Silver and quarantined; a warning when any exist, a failing test above 1% of a table |
 | Alerts that always fire get ignored | Warning thresholds calibrated on the real baseline (249 known payment mismatches -> warn above 275) |
+| Bronze is append-only, so a deleted row would stay there forever | `olist.retention` logs keys whose last event is a hard delete, purges them from Bronze and vacuums; a dbt post-hook purges Silver and the SCD2 snapshot from the same log. The log is written first, so a crash halfway is finished by the next run |
+| Analysts need "same customer" without seeing who the customer is | HMAC-SHA256 registered as a DuckDB function by a dbt-duckdb plugin; the key reaches it through the profile, so it never appears in compiled SQL, `manifest.json` or the docs artifact |
 
 ## Measured on a laptop
 
@@ -160,8 +165,28 @@ dbt checks the data, Airflow reports it.
 | Silver vs Postgres active orders, at the point Silver has caught up to | `assert_orders_reconcile_with_source` | error |
 | Primary keys, accepted values, non-negative amounts | Gold schema tests | error |
 | Foreign keys, future timestamps, order volume drop, status moving backwards | Gold tests | warn |
+| A column tagged `pii: direct` or `free_text` appears in a Gold model | `no_direct_pii` on every Gold model | error |
+| A key in the erasure log is still in Silver or the snapshot | `assert_erased_keys_purged` | error |
 
 Every test result is appended to `audit.dq_audit_log` by an `on-run-end` hook. Failed rows are stored in the `dq_failures` schema.
+
+## Privacy and security
+
+Olist is Brazilian, so customer data falls under the LGPD (Brazil's GDPR). Details and trade-offs are in [ADR 0005](docs/adr/0005-pii-and-right-to-erasure.md).
+
+| Concern | What the pipeline does |
+|---|---|
+| Classification | Personal columns are tagged once in YAML (`meta.pii`: `direct`, `free_text`, `quasi`, `pseudonymous`) |
+| Minimization | Gold has `customer_key = HMAC-SHA256(customer_unique_id)` instead of the id; review text never leaves Silver. A test fails if a tagged column reaches Gold |
+| Right to erasure | A hard delete in Postgres is erased from Bronze, Silver and SCD2 history after a 7-day grace period, then vacuumed from disk. Kafka keeps events 7 days. `make retention ARGS="--dry-run"` shows what is due |
+| Retention | Quarantined raw events are dropped after 30 days |
+| Secrets | `.env` is git-ignored; the hash key uses dbt's `DBT_ENV_SECRET_` prefix so it is scrubbed from logs; gitleaks runs in pre-commit and on the full history in CI |
+| Code and dependencies | bandit and pip-audit in CI; accepted bandit findings are marked inline with the reason |
+
+## Operations
+
+- [Runbook](docs/runbook.md): every alert this pipeline can send, what to check, how to fix, when to escalate.
+- [Postmortem of the streaming drill](docs/postmortems/drill-streaming-job-stopped.md): the 8-minute Spark outage from [Measured on a laptop](#measured-on-a-laptop), written up as an incident. It found that worst-case detection is about 20 minutes, not 5.
 
 ## Limitations and next steps
 
@@ -175,6 +200,9 @@ Built to run on one laptop. What I would change for production, and why it is no
 | DuckDB allows a single writer, so Airflow and ad-hoc queries take turns | A shared warehouse (BigQuery, Snowflake) with the same dbt project and a different adapter |
 | Switching from batch to CDC adds one SCD2 version per order with unchanged values, because the snapshot uses a timestamp strategy | Snapshot with the `check` strategy on business columns |
 | Credentials are local defaults and Airflow has no login | Secrets from a secret manager, Airflow behind real authentication |
+| Only the CDC path sees hard deletes, so only CDC can erase; batch mode keeps earlier versions of a deleted row in Bronze | A delete feed from the application, or CDC only |
+| `quasi` columns (zip prefix, city) are in Gold for everyone | Column masking policies per role, driven by the same `meta.pii` tags, in a warehouse that has roles |
+| `cdc_health` runs inside the 15-minute DAG, so a stall can take about 20 minutes to alert ([postmortem](docs/postmortems/drill-streaming-job-stopped.md)) | Its own 5-minute schedule |
 | Failure scenarios were run by hand (results above) | Automate them as an integration test against the Compose stack |
 
 ## Run it yourself
@@ -198,6 +226,7 @@ git clone https://github.com/alfinosp/olist-cdc-lakehouse.git
 cd olist-cdc-lakehouse
 cp .env.example .env
 sed -i.bak "s/^AIRFLOW_UID=.*/AIRFLOW_UID=$(id -u)/" .env && rm .env.bak   # containers write ./data as your user
+sed -i.bak "s/^DBT_ENV_SECRET_PII_HASH_KEY=.*/DBT_ENV_SECRET_PII_HASH_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')/" .env && rm .env.bak   # key for pseudonymize() in Gold
 # optional: paste your webhook after SLACK_WEBHOOK_URL= in .env
 make venv                                              # .venv with the project, dbt, pytest, ruff
 ```
@@ -220,6 +249,7 @@ make sim-up      # continuous inserts, updates and deletes (SIM_BAD_RATE=0.02 ma
 ```
 
 Open http://localhost:8080, enable `olist_cdc_pipeline` and trigger it (it also runs every 15 minutes).
+Enable `olist_retention` as well: it runs daily at 02:30 UTC and erases hard-deleted rows past the grace period ([ADR 0005](docs/adr/0005-pii-and-right-to-erasure.md)).
 
 ### 3b. Run with batch ingestion only (lighter, no Kafka)
 
@@ -277,6 +307,7 @@ A replication slot keeps WAL until Debezium confirms it. `max_slot_wal_keep_size
 ```bash
 .venv/bin/pre-commit install   # once: whitespace, YAML, private keys and ruff on every commit
 make test lint                 # unit tests and ruff
+make security                  # bandit and pip-audit (gitleaks runs in pre-commit)
 make ci-local                  # what CI runs: tests, then dbt build on fixture Bronze via batch and via CDC
 make help                      # every make target
 ```
@@ -289,6 +320,7 @@ If the Spark image build fails with `unresolved dependency ... spark-sql-kafka`,
 - [ADR 0002: Watermark batch ingestion as the fallback path](docs/adr/0002-watermark-batch-before-cdc.md)
 - [ADR 0003: Kafka in KRaft mode with a single broker](docs/adr/0003-kafka-kraft-single-broker.md)
 - [ADR 0004: Spark owns offsets, a shared writer owns Bronze](docs/adr/0004-cdc-bronze-writer.md)
+- [ADR 0005: Personal data in Gold, and making a delete final](docs/adr/0005-pii-and-right-to-erasure.md)
 
 ## Data and license
 
